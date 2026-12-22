@@ -224,7 +224,8 @@ final class CaptureService {
         windowLocalRect rect: CGRect,
         displayID: CGDirectDisplayID,
         screenPointSize: CGSize,
-        backingScale: CGFloat
+        backingScale: CGFloat,
+        snapshot: CGImage? = nil
     ) async throws -> CaptureOutput {
         guard CGPreflightScreenCaptureAccess() else {
             throw CaptureError.permissionDenied
@@ -233,8 +234,13 @@ final class CaptureService {
             throw CaptureError.emptyRegion
         }
 
-        let display = try await fetchDisplay(matching: displayID)
-        let fullImage = try await captureImage(of: display)
+        let fullImage: CGImage
+        if let snapshot {
+            fullImage = snapshot
+        } else {
+            let display = try await fetchDisplay(matching: displayID)
+            fullImage = try await captureImage(of: display)
+        }
 
         let pixelRect = RegionMath.pixelCropRect(
             windowLocalRect: rect,

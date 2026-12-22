@@ -283,7 +283,7 @@ struct MainView: View {
             StatusBanner(
                 icon: "lock.shield",
                 title: "画面収録の許可が必要です",
-                message: "「許可をリクエスト」を押した後、システム設定の「画面収録とシステムオーディオ録音」で ScreenStore を一度「−」で削除し、「＋」から /Applications/ScreenStore.app を追加し直してから再起動してください。",
+                message: "「許可をリクエスト」を押し、システム設定の「画面収録とシステムオーディオ録音」で、このアプリを許可してから再起動してください。",
                 tint: .orange,
                 primaryAction: (
                     label: "許可をリクエスト",
