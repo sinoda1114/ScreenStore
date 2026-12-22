@@ -9,6 +9,7 @@ private let regionLog = Logger(subsystem: "com.sinoda.ScreenStore", category: "r
 struct RegionSelection {
     let rect: CGRect
     let screen: NSScreen
+    let snapshot: CGImage?
 }
 
 /// スクリーンを覆う透過オーバーレイ NSWindow を出して、ドラッグで矩形選択させるコントローラ。
@@ -40,57 +41,44 @@ final class RegionSelectionController {
 
     private func openOverlays() {
         closeOverlays()
-        let mouseLocation = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouseLocation) }
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-        guard let screen else {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
             cancelSelection()
             return
         }
 
-        regionLog.info("opening overlay on screen frame=\(NSStringFromRect(screen.frame), privacy: .public)")
-        let win = RegionOverlayWindow(
-            contentRect: screen.frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        win.isOpaque = false
-        win.backgroundColor = .clear
-        win.hasShadow = false
-        win.level = .screenSaver
-        win.ignoresMouseEvents = false
-        win.acceptsMouseMovedEvents = true
-        win.isMovableByWindowBackground = false
-        win.isReleasedWhenClosed = false
-        win.collectionBehavior = [
-            .canJoinAllSpaces,
-            .stationary,
-            .ignoresCycle,
-            .fullScreenAuxiliary
-        ]
-        win.setFrame(screen.frame, display: true)
-
-        let displayID = CaptureService.displayID(for: screen)
-        let backgroundImage = CGDisplayCreateImage(displayID).map {
-            NSImage(cgImage: $0, size: screen.frame.size)
+        // 全画面の画像を先に取得し、オーバーレイ同士の写り込みを防ぐ。
+        let snapshots = screens.map { screen in
+            (screen, CGDisplayCreateImage(CaptureService.displayID(for: screen)))
         }
-        let view = RegionOverlayView(
-            targetScreen: screen,
-            controller: self,
-            backgroundImage: backgroundImage
-        )
-        view.frame = NSRect(origin: .zero, size: screen.frame.size)
-        view.autoresizingMask = [.width, .height]
-        win.contentView = view
-        win.initialFirstResponder = view
-        win.makeFirstResponder(view)
-        overlayWindows = [win]
+        for (screen, snapshot) in snapshots {
+            let win = RegionOverlayWindow(
+                contentRect: screen.frame,
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.isOpaque = false
+            win.backgroundColor = .clear
+            win.hasShadow = false
+            win.level = .screenSaver
+            win.acceptsMouseMovedEvents = true
+            win.isReleasedWhenClosed = false
+            win.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+            win.setFrame(screen.frame, display: true)
 
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
-        win.orderFrontRegardless()
+            let view = RegionOverlayView(targetScreen: screen, controller: self, snapshot: snapshot)
+            view.frame = NSRect(origin: .zero, size: screen.frame.size)
+            view.autoresizingMask = [.width, .height]
+            win.contentView = view
+            win.initialFirstResponder = view
+            win.makeFirstResponder(view)
+            overlayWindows.append(win)
+            win.orderFrontRegardless()
+        }
+        if let window = overlayWindows.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
+            window.makeKey()
+        }
     }
 
     private func closeOverlays() {
@@ -101,12 +89,12 @@ final class RegionSelectionController {
     }
 
     /// オーバーレイ View から呼ばれる確定通知。orderOut してから continuation を resume する。
-    func commitSelection(rect: CGRect, on screen: NSScreen) {
+    func commitSelection(rect: CGRect, on screen: NSScreen, snapshot: CGImage?) {
         regionLog.info("commitSelection rect=\(NSStringFromRect(rect), privacy: .public)")
         let cont = continuation
         continuation = nil
         closeOverlays()
-        cont?.resume(returning: RegionSelection(rect: rect, screen: screen))
+        cont?.resume(returning: RegionSelection(rect: rect, screen: screen, snapshot: snapshot))
     }
 
     /// オーバーレイ View または ESC から呼ばれるキャンセル通知。
@@ -135,15 +123,17 @@ final class RegionOverlayWindow: NSWindow {
 final class RegionOverlayView: NSView {
     let targetScreen: NSScreen
     weak var controller: RegionSelectionController?
+    private let snapshot: CGImage?
     private let backgroundImage: NSImage?
 
     private var startPoint: CGPoint?
     private var currentPoint: CGPoint?
 
-    init(targetScreen: NSScreen, controller: RegionSelectionController, backgroundImage: NSImage?) {
+    init(targetScreen: NSScreen, controller: RegionSelectionController, snapshot: CGImage?) {
         self.targetScreen = targetScreen
         self.controller = controller
-        self.backgroundImage = backgroundImage
+        self.snapshot = snapshot
+        self.backgroundImage = snapshot.map { NSImage(cgImage: $0, size: targetScreen.frame.size) }
         super.init(frame: .zero)
         self.wantsLayer = false
     }
@@ -187,7 +177,7 @@ final class RegionOverlayView: NSView {
             controller?.cancelSelection()
             return
         }
-        controller?.commitSelection(rect: rect, on: targetScreen)
+        controller?.commitSelection(rect: rect, on: targetScreen, snapshot: snapshot)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -196,7 +186,7 @@ final class RegionOverlayView: NSView {
             controller?.cancelSelection()
         case 36, 76: // Return / Numpad Enter
             if let rect = selectionRect, rect.width >= 4, rect.height >= 4 {
-                controller?.commitSelection(rect: rect, on: targetScreen)
+                controller?.commitSelection(rect: rect, on: targetScreen, snapshot: snapshot)
             } else {
                 controller?.cancelSelection()
             }

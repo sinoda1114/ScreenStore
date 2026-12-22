@@ -100,6 +100,8 @@ final class CapturePaletteController {
         paletteLog.info("capture palette hidden")
     }
 
+    var isVisible: Bool { panel?.isVisible == true }
+
     func showIfConfigured() {
         guard let configuredCapture, let configuredShortcuts else { return }
         show(capture: configuredCapture, shortcuts: configuredShortcuts)

@@ -101,6 +101,15 @@ final class CaptureController: ObservableObject {
         defer { isCapturing = false }
         guard await ensurePermission() else { return }
 
+        let paletteWasVisible = CapturePaletteController.shared.isVisible
+        if paletteWasVisible {
+            CapturePaletteController.shared.hide()
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        defer {
+            if paletteWasVisible { CapturePaletteController.shared.showIfConfigured() }
+        }
+
         guard let selection = await RegionSelectionController.shared.selectRegion() else {
             captureControllerLog.info("region capture cancelled by user")
             return
@@ -118,7 +127,8 @@ final class CaptureController: ObservableObject {
                 windowLocalRect: selection.rect,
                 displayID: displayID,
                 screenPointSize: size,
-                backingScale: scale
+                backingScale: scale,
+                snapshot: selection.snapshot
             )
             finishCapture(output, kind: "captureRegion")
         } catch {
@@ -145,6 +155,15 @@ final class CaptureController: ObservableObject {
         isCapturing = true
         defer { isCapturing = false }
         guard await ensurePermission() else { return }
+
+        let paletteWasVisible = CapturePaletteController.shared.isVisible
+        if paletteWasVisible {
+            CapturePaletteController.shared.hide()
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        defer {
+            if paletteWasVisible { CapturePaletteController.shared.showIfConfigured() }
+        }
 
         guard let selection = await RegionSelectionController.shared.selectRegion() else {
             captureControllerLog.info("region recording cancelled by user")
