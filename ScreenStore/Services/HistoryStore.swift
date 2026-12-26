@@ -16,7 +16,6 @@ final class HistoryStore: ObservableObject {
     @Published var selectedIDs: Set<CaptureItem.ID> = []
 
     private var directoryWatchSource: DispatchSourceFileSystemObject?
-    private var directoryWatchDescriptor: CInt = -1
     private var refreshTask: Task<Void, Never>?
     private var periodicRefreshTask: Task<Void, Never>?
     private var isReconcilingWithDisk = false
@@ -53,6 +52,10 @@ final class HistoryStore: ObservableObject {
     }
 
     func prepend(_ item: CaptureItem) {
+        // フォルダー監視が先に同じファイルを見つけていた場合と、別名保存での上書きに備える。
+        items.removeAll { $0.fileURL == item.fileURL }
+        ThumbnailCache.shared.remove(for: item.fileURL)
+        PreviewImageCache.shared.remove(for: item.fileURL)
         items.insert(item, at: 0)
     }
 
@@ -77,9 +80,8 @@ final class HistoryStore: ObservableObject {
 
         let diskItems = await Task.detached(priority: .userInitiated) {
             StorageService.shared.loadExistingMedia()
-                .sorted { $0.createdAt > $1.createdAt }
         }.value
-        syncWithDiskItems(diskItems)
+        items = Self.merged(items, listedURLs: Set(diskItems.map(\.fileURL)), found: diskItems)
 
         if preserveSelection {
             let preservedIDs = Set(items.filter { previousSelectedURLs.contains($0.fileURL) }.map(\.id))
@@ -94,39 +96,62 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    private func syncWithDiskItems(_ diskItems: [CaptureItem]) {
-        let existingByURL = Dictionary(uniqueKeysWithValues: items.map { ($0.fileURL, $0) })
-        let merged = diskItems.map { diskItem in
-            existingByURL[diskItem.fileURL] ?? diskItem
+    /// フォルダーの一覧と、手元の履歴を突き合わせる。
+    /// 一覧に無くてもファイルが残っている項目は外さない。別のフォルダーや JPEG への別名保存と、
+    /// 一覧を取得した後に撮影したものが該当する。
+    static func merged(
+        _ current: [CaptureItem],
+        listedURLs: Set<URL>,
+        found: [CaptureItem]
+    ) -> [CaptureItem] {
+        let retained = current.filter {
+            listedURLs.contains($0.fileURL) || FileManager.default.fileExists(atPath: $0.fileURL.path)
         }
-        items = merged
+        let retainedURLs = Set(retained.map(\.fileURL))
+        let added = found.filter { !retainedURLs.contains($0.fileURL) }
+        return (retained + added).sorted(by: CaptureItem.isNewer)
     }
 
     func remove(id: CaptureItem.ID) {
         items.removeAll { $0.id == id }
     }
 
-    /// 複数 ID をまとめて履歴から外す。実ファイル削除は呼び出し側 (StorageService.trashFiles) の責務。
-    /// - Returns: 履歴から外した CaptureItem たち (ファイル URL 取得用)
+    /// ファイルをゴミ箱へ移し、元の場所から無くなった項目だけを履歴と選択から外す。
+    /// 移動に失敗した項目を外すと、次の照合で「外部から追加された画像」として戻ってくる。
+    /// - Returns: 移動できた項目。`fileURL` はゴミ箱内の場所を指す。
     @discardableResult
-    func remove(ids: Set<CaptureItem.ID>) -> [CaptureItem] {
-        guard !ids.isEmpty else { return [] }
-        let removed = items.filter { ids.contains($0.id) }
-        items.removeAll { ids.contains($0.id) }
-        return removed
+    func moveToTrash(ids: Set<CaptureItem.ID>, using storage: StorageService = .shared) -> [CaptureItem] {
+        let targets = items.filter { ids.contains($0.id) }
+        let moved = storage.trashFiles(targets.map(\.fileURL))
+        let goneIDs = Set(targets.filter {
+            moved[$0.fileURL] != nil || !FileManager.default.fileExists(atPath: $0.fileURL.path)
+        }.map(\.id))
+
+        items.removeAll { goneIDs.contains($0.id) }
+        selectedIDs.subtract(goneIDs)
+        if goneIDs.count < targets.count { NSSound.beep() }
+
+        return targets.compactMap { item in
+            moved[item.fileURL].map { trashedURL in
+                CaptureItem(
+                    id: item.id,
+                    fileURL: trashedURL,
+                    createdAt: item.createdAt,
+                    pixelSize: item.pixelSize,
+                    captureMode: item.captureMode,
+                    mediaKind: item.mediaKind
+                )
+            }
+        }
     }
 
     private func startWatchingStorageDirectory() {
         directoryWatchSource?.cancel()
-        if directoryWatchDescriptor >= 0 {
-            close(directoryWatchDescriptor)
-            directoryWatchDescriptor = -1
-        }
+        directoryWatchSource = nil
 
         let path = StorageService.shared.imagesDirectory.path
         let descriptor = open(path, O_EVTONLY)
         guard descriptor >= 0 else { return }
-        directoryWatchDescriptor = descriptor
 
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: descriptor,
@@ -136,10 +161,9 @@ final class HistoryStore: ObservableObject {
         source.setEventHandler { [weak self] in
             self?.scheduleReloadFromDisk()
         }
-        source.setCancelHandler { [weak self] in
-            guard let self, self.directoryWatchDescriptor >= 0 else { return }
-            close(self.directoryWatchDescriptor)
-            self.directoryWatchDescriptor = -1
+        // キャンセル処理は後から非同期に走る。自分が開いた descriptor だけを閉じ、張り直した監視を巻き込まない。
+        source.setCancelHandler {
+            close(descriptor)
         }
         source.resume()
         directoryWatchSource = source
@@ -175,17 +199,22 @@ final class HistoryStore: ObservableObject {
         let diskURLs = await Task.detached(priority: .utility) {
             StorageService.shared.existingMediaFileURLs()
         }.value
-        let existingURLs = Set(items.map(\.fileURL))
-        guard diskURLs != existingURLs else { return }
+        let knownURLs = Set(items.map(\.fileURL))
+        guard diskURLs != knownURLs else { return }
 
-        let addedURLs = Array(diskURLs.subtracting(existingURLs))
-        let addedItems = await Task.detached(priority: .utility) {
+        let addedURLs = Array(diskURLs.subtracting(knownURLs))
+        let found = await Task.detached(priority: .utility) {
             StorageService.shared.loadMediaItems(at: addedURLs)
         }.value
-        let retainedItems = items.filter { diskURLs.contains($0.fileURL) }
-        items = (retainedItems + addedItems).sorted { $0.createdAt > $1.createdAt }
 
-        if !selectAndCopyNewestAddedItem(from: addedItems),
+        // 待っている間に撮影や削除で履歴が変わることがあるので、最新の items と突き合わせる。
+        let previousIDs = items.map(\.id)
+        let updated = Self.merged(items, listedURLs: diskURLs, found: found)
+        guard updated.map(\.id) != previousIDs else { return }
+        items = updated
+
+        let added = updated.filter { !previousIDs.contains($0.id) }
+        if !selectAndCopyNewestAddedItem(from: added),
            !items.contains(where: { selectedIDs.contains($0.id) }) {
             selectedIDs = items.first.map { [$0.id] } ?? []
         }
@@ -196,7 +225,7 @@ final class HistoryStore: ObservableObject {
     /// 動画は履歴で選択するだけにして、既存のクリップボードを上書きしない。
     @discardableResult
     func selectAndCopyNewestAddedItem(from addedItems: [CaptureItem]) -> Bool {
-        guard let newestAddedItem = addedItems.max(by: { $0.createdAt < $1.createdAt }) else {
+        guard let newestAddedItem = addedItems.min(by: CaptureItem.isNewer) else {
             return false
         }
 

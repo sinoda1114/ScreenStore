@@ -28,6 +28,10 @@ final class CaptureController: ObservableObject {
     private var recordingURL: URL?
     private var recordingPixelSize: CGSize = .zero
     private var recordingStartedAt: Date?
+    private var stopTask: Task<Void, Never>?
+
+    /// 録画中か、停止後の書き出し中。この間に終了すると動画が壊れる。
+    var hasUnsavedRecording: Bool { isRecording || stopTask != nil }
 
     /// `MainView.task` など env オブジェクトが用意できたタイミングで一度呼ぶ。
     func configure(historyStore: HistoryStore, permission: ScreenRecordingPermission) {
@@ -38,6 +42,7 @@ final class CaptureController: ObservableObject {
     // MARK: - Capture actions
 
     func runFullScreen() async {
+        guard !isCapturing else { return }
         isCapturing = true
         defer { isCapturing = false }
         guard await ensurePermission() else { return }
@@ -80,6 +85,7 @@ final class CaptureController: ObservableObject {
     }
 
     func runWindow() async {
+        guard !isCapturing else { return }
         isCapturing = true
         defer { isCapturing = false }
         guard await ensurePermission() else { return }
@@ -97,6 +103,7 @@ final class CaptureController: ObservableObject {
     }
 
     func runRegion() async {
+        guard !isCapturing else { return }
         isCapturing = true
         defer { isCapturing = false }
         guard await ensurePermission() else { return }
@@ -146,12 +153,11 @@ final class CaptureController: ObservableObject {
 
     /// 通常終了時に録画ファイルを確定してからアプリを閉じるための終了フック。
     func stopActiveRecordingForTermination() async {
-        guard isRecording else { return }
         await stopRegionRecording()
     }
 
     private func startRegionRecording() async {
-        guard !isCapturing, !isRecording else { return }
+        guard !isCapturing, !hasUnsavedRecording else { return }
         isCapturing = true
         defer { isCapturing = false }
         guard await ensurePermission() else { return }
@@ -190,6 +196,10 @@ final class CaptureController: ObservableObject {
             recordingPixelSize = pixelSize
             recordingStartedAt = Date()
             isRecording = true
+            // メニューバーの「共有を停止」やディスプレイの取り外しで止まったときも、そこまでの動画を保存する。
+            ScreenRecordingService.shared.onStreamStopped = { [weak self] in
+                Task { @MainActor in await self?.stopRegionRecording() }
+            }
             captureControllerLog.info("region recording started: \(url.path, privacy: .public)")
         } catch {
             recordingURL = nil
@@ -200,6 +210,16 @@ final class CaptureController: ObservableObject {
     }
 
     private func stopRegionRecording() async {
+        if stopTask == nil {
+            stopTask = Task {
+                await finishRegionRecording()
+                stopTask = nil
+            }
+        }
+        await stopTask?.value
+    }
+
+    private func finishRegionRecording() async {
         guard let url = recordingURL else {
             isRecording = false
             return

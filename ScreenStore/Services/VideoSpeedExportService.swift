@@ -41,8 +41,8 @@ enum VideoSpeedExportService {
         }
 
         let asset = AVURLAsset(url: inputURL)
-        let duration = asset.duration
-        let tracks = asset.tracks
+        let duration = try await asset.load(.duration)
+        let tracks = try await asset.load(.tracks)
         guard !tracks.isEmpty, duration.seconds.isFinite, duration.seconds > 0 else {
             throw VideoSpeedExportError.noTracks
         }
@@ -59,7 +59,7 @@ enum VideoSpeedExportService {
 
             try targetTrack.insertTimeRange(fullRange, of: sourceTrack, at: .zero)
             targetTrack.scaleTimeRange(fullRange, toDuration: scaledDuration)
-            targetTrack.preferredTransform = sourceTrack.preferredTransform
+            targetTrack.preferredTransform = try await sourceTrack.load(.preferredTransform)
         }
 
         guard let exporter = AVAssetExportSession(
@@ -73,40 +73,29 @@ enum VideoSpeedExportService {
         exporter.outputFileType = .mov
         exporter.shouldOptimizeForNetworkUse = true
 
-        let exported = try await withCheckedThrowingContinuation { continuation in
-            exporter.exportAsynchronously {
-                switch exporter.status {
-                case .completed:
-                    continuation.resume(returning: outputURL)
-                case .failed, .cancelled:
-                    let message = exporter.error?.localizedDescription
-                        ?? String(localized: "error.unknown")
-                    continuation.resume(throwing: VideoSpeedExportError.exportFailed(message))
-                default:
-                    continuation.resume(throwing: VideoSpeedExportError.exportFailed(
-                        String(localized: "video.error.export_incomplete")
-                    ))
-                }
-            }
+        await exporter.export()
+        guard exporter.status == .completed else {
+            throw VideoSpeedExportError.exportFailed(
+                exporter.error?.localizedDescription ?? String(localized: "video.error.export_incomplete")
+            )
         }
-        try verifySpeed(inputURL: inputURL, outputURL: outputURL, speed: speed)
-        return exported
+
+        do {
+            try await verifySpeed(inputDuration: duration.seconds, outputURL: outputURL, speed: speed)
+        } catch {
+            // 残すと、フォルダー監視が失敗した動画を履歴に加えてしまう。
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
+        return outputURL
     }
 
-    private static func verifySpeed(inputURL: URL, outputURL: URL, speed: Double) throws {
-        let inputDuration = durationSeconds(of: inputURL)
-        let outputDuration = durationSeconds(of: outputURL)
-        guard inputDuration.isFinite, outputDuration.isFinite, inputDuration > 0, outputDuration > 0 else { return }
-
+    private static func verifySpeed(inputDuration: Double, outputURL: URL, speed: Double) async throws {
+        let outputDuration = try await AVURLAsset(url: outputURL).load(.duration).seconds
         let expected = inputDuration / speed
         let tolerance = max(0.35, expected * 0.08)
         guard abs(outputDuration - expected) <= tolerance else {
             throw VideoSpeedExportError.speedVerificationFailed(expected: expected, actual: outputDuration)
         }
     }
-
-    private static func durationSeconds(of url: URL) -> Double {
-        AVURLAsset(url: url).duration.seconds
-    }
-
 }

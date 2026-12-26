@@ -8,8 +8,8 @@ import CoreImage
 ///
 /// Coordinate convention (see `Annotation.swift`): annotations are stored in
 /// image-pixel, **top-left-origin** space. CoreGraphics draws in bottom-left
-/// origin, so we flip the context once up front (`translateBy` + `scaleBy(y: -1)`)
-/// and then draw everything using top-left coordinates directly.
+/// origin, so we flip the context for each annotation (`translateBy` + `scaleBy(y: -1)`)
+/// and draw it using top-left coordinates directly. Blurs run on the unflipped context.
 enum AnnotationRenderer {
 
     static func flatten(base: CGImage, annotations: [Annotation]) -> CGImage? {
@@ -36,19 +36,18 @@ enum AnnotationRenderer {
         // Draw the base image in native (bottom-left) orientation first.
         ctx.draw(base, in: CGRect(x: 0, y: 0, width: width, height: height))
 
+        // Draw in stacking order, so a blur also covers the annotations beneath it.
         for annotation in annotations {
             if case let .blur(rect, radius) = annotation.kind {
-                drawBlur(rect: rect, radius: radius, base: base, in: ctx)
+                drawBlur(rect: rect, radius: radius, in: ctx)
+                continue
             }
-        }
-
-        // Flip into top-left-origin space so annotation coordinates map directly.
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: 1, y: -1)
-
-        for annotation in annotations {
-            if case .blur = annotation.kind { continue }
-            draw(annotation, in: ctx, imageHeight: height)
+            // Flip into top-left-origin space so annotation coordinates map directly.
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+            draw(annotation, in: ctx)
+            ctx.restoreGState()
         }
 
         return ctx.makeImage()
@@ -56,7 +55,7 @@ enum AnnotationRenderer {
 
     // MARK: - Per-kind drawing
 
-    private static func draw(_ annotation: Annotation, in ctx: CGContext, imageHeight: Int) {
+    private static func draw(_ annotation: Annotation, in ctx: CGContext) {
         let style = annotation.style
         switch annotation.kind {
         case let .rectangle(rect):
@@ -86,14 +85,17 @@ enum AnnotationRenderer {
             drawArrow(from: from, to: to, style: style, in: ctx)
 
         case let .text(rect, string, fontSize):
-            drawText(string, in: rect, fontSize: fontSize, style: style, ctx: ctx, imageHeight: imageHeight)
+            drawText(string, in: rect, fontSize: fontSize, style: style, ctx: ctx)
 
         case let .freehand(points):
             drawFreehand(points: points, style: style, in: ctx)
         }
     }
 
-    private static func drawBlur(rect: CGRect, radius: CGFloat, base: CGImage, in ctx: CGContext) {
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    private static func drawBlur(rect: CGRect, radius: CGFloat, in ctx: CGContext) {
+        guard let base = ctx.makeImage() else { return }
         let bounds = CGRect(x: 0, y: 0, width: base.width, height: base.height)
         let topLeftRect = rect.standardized.intersection(bounds).integral
         guard !topLeftRect.isNull, topLeftRect.width >= 1, topLeftRect.height >= 1 else { return }
@@ -111,7 +113,6 @@ enum AnnotationRenderer {
         filter.setValue(max(radius, 0), forKey: kCIInputRadiusKey)
         guard let output = filter.outputImage?.cropped(to: cropRect) else { return }
 
-        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
         guard let blurred = ciContext.createCGImage(output, from: cropRect) else { return }
 
         ctx.saveGState()
@@ -132,8 +133,8 @@ enum AnnotationRenderer {
         let dy = to.y - from.y
         let angle = atan2(dy, dx)
 
-        // Head size scales with line width.
-        let headLength = max(style.lineWidth * 4, 12)
+        // Head size scales with line width, but never past the start of a short arrow.
+        let headLength = min(max(style.lineWidth * 4, 12), hypot(dx, dy))
         let headWidth = max(style.lineWidth * 3, 9)
 
         // Shorten the shaft so it ends at the base of the arrow head.
@@ -176,13 +177,30 @@ enum AnnotationRenderer {
         ctx.restoreGState()
     }
 
+    /// The height `string` needs when wrapped at `width`.
+    /// Must measure like `draw(in:)`, which ignores font leading; otherwise the last line is dropped.
+    static func textHeight(_ string: String, fontSize: CGFloat, width: CGFloat) -> CGFloat {
+        NSAttributedString(string: string, attributes: textAttributes(fontSize: fontSize))
+            .boundingRect(
+                with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                options: .usesLineFragmentOrigin
+            )
+            .height
+            .rounded(.up)
+    }
+
+    private static func textAttributes(fontSize: CGFloat) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        return [.font: NSFont.systemFont(ofSize: fontSize), .paragraphStyle: paragraph]
+    }
+
     private static func drawText(
         _ string: String,
         in rect: CGRect,
         fontSize: CGFloat,
         style: AnnotationStyle,
-        ctx: CGContext,
-        imageHeight: Int
+        ctx: CGContext
     ) {
         ctx.saveGState()
         ctx.setAlpha(CGFloat(style.opacity))
@@ -199,20 +217,16 @@ enum AnnotationRenderer {
             ctx.fill(rect)
         }
 
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byWordWrapping
-
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: fontSize),
-            .foregroundColor: style.strokeColor.nsColor,
-            .paragraphStyle: paragraph
-        ]
+        var attributes = textAttributes(fontSize: fontSize)
+        attributes[.foregroundColor] = style.strokeColor.nsColor
         if let fill = style.fillColor {
             attributes[.backgroundColor] = fill.nsColor
         }
 
         let attrString = NSAttributedString(string: string, attributes: attributes)
-        attrString.draw(in: rect)
+        // `draw(in:)` drops the lines that do not fit in the rectangle.
+        let height = max(rect.height, textHeight(string, fontSize: fontSize, width: rect.width))
+        attrString.draw(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: height))
 
         NSGraphicsContext.current = previous
         ctx.restoreGState()

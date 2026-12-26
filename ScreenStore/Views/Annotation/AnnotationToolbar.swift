@@ -10,8 +10,6 @@ struct AnnotationToolbar: View {
     var onCopy: () -> Void
     var onCancel: () -> Void
 
-    @State private var hoverHelp: String?
-
     private static let tools: [(AnnotationTool, String, String)] = [
         (.select, "cursorarrow", "選択 / 移動 / サイズ変更"),
         (.rectangle, "rectangle", "四角形を描く"),
@@ -37,7 +35,7 @@ struct AnnotationToolbar: View {
             ColorPicker("", selection: colorBinding, supportsOpacity: false)
                 .labelsHidden()
                 .frame(width: 40)
-                .trackHoverHelp("線・塗りの色", hoverHelp: $hoverHelp)
+                .help("線・塗りの色")
 
             styleSlider(title: "線の太さ", systemImage: "lineweight", value: lineWidthBinding, range: 1...30)
             if isBlurControlActive {
@@ -69,7 +67,7 @@ struct AnnotationToolbar: View {
             }
             .buttonStyle(.borderless)
             .disabled(model.selectedID == nil)
-            .trackHoverHelp("選択中を削除 (Delete)", hoverHelp: $hoverHelp)
+            .help("選択中を削除 (Delete)")
 
             Divider().frame(height: 22)
 
@@ -102,11 +100,7 @@ struct AnnotationToolbar: View {
         .background(.bar)
     }
 
-    // MARK: - 保存 / 別名保存（macOS テンプレート＝フロッピー系）
-
-    private var saveLabel: some View {
-        templateIcon(Self.saveTemplate, pointSize: 18)
-    }
+    // MARK: - 別名保存（macOS テンプレート＝フロッピー系）
 
     private var saveAsLabel: some View {
         templateIcon(Self.saveAsTemplate, pointSize: 18)
@@ -117,10 +111,6 @@ struct AnnotationToolbar: View {
             .resizable()
             .scaledToFit()
             .frame(width: pointSize, height: pointSize)
-    }
-
-    private static var saveTemplate: NSImage {
-        sizedTemplate(named: "NSSaveTemplate", pointSize: 18, fallbackSymbol: "square.and.arrow.down")
     }
 
     private static var saveAsTemplate: NSImage {
@@ -160,7 +150,7 @@ struct AnnotationToolbar: View {
                             .fill(Color.accentColor.opacity(0.22))
                     }
                 }
-                .trackHoverHelp(label, hoverHelp: $hoverHelp)
+                .help(label)
             }
         }
         .frame(width: 260)
@@ -179,7 +169,7 @@ struct AnnotationToolbar: View {
         }
         .buttonStyle(.borderless)
         .disabled(disabled)
-        .trackHoverHelp(help, hoverHelp: $hoverHelp)
+        .help(help)
     }
 
     private func helpButton<Label: View>(
@@ -191,7 +181,7 @@ struct AnnotationToolbar: View {
         Button(action: action, label: label)
             .buttonStyle(.borderless)
             .disabled(disabled)
-            .trackHoverHelp(help, hoverHelp: $hoverHelp)
+            .help(help)
     }
 
     @ViewBuilder
@@ -205,10 +195,12 @@ struct AnnotationToolbar: View {
             Image(systemName: systemImage)
                 .foregroundStyle(.secondary)
                 .frame(width: 20, height: 26)
-                .trackHoverHelp(title, hoverHelp: $hoverHelp)
-            Slider(value: value, in: range)
+                .help(title)
+            Slider(value: value, in: range) { isEditing in
+                if !isEditing { model.endStyleEdit() }
+            }
                 .frame(width: 90)
-                .trackHoverHelp(title, hoverHelp: $hoverHelp)
+                .help(title)
         }
     }
 
@@ -244,24 +236,6 @@ struct AnnotationToolbar: View {
             get: { Double(model.selectedBlurRadius ?? model.currentBlurRadius) },
             set: { model.setCurrentBlurRadius(CGFloat($0)) }
         )
-    }
-}
-
-// MARK: - ホバー説明（ツールバー上段へ即表示）
-
-private struct HoverHelpModifier: ViewModifier {
-    let text: String
-    @Binding var hoverHelp: String?
-
-    func body(content: Content) -> some View {
-        content
-            .help(text)
-    }
-}
-
-private extension View {
-    func trackHoverHelp(_ text: String, hoverHelp: Binding<String?>) -> some View {
-        modifier(HoverHelpModifier(text: text, hoverHelp: hoverHelp))
     }
 }
 

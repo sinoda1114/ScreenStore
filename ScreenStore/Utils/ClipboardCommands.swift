@@ -44,8 +44,8 @@ extension FocusedValues {
 }
 
 /// 編集メニューに「画像のコピー / 切り取り / ペースト / 削除」を差し込むコマンド。
-/// HistorySidebar に選択がある時だけ Copy/Cut/Delete が有効になり、
-/// HistorySidebar が描画されている間 Paste が有効になる。
+/// 標準の編集コマンドを置き換えるため、文字の入力中は同じキーを入力欄へ渡す。
+/// 渡さないと、入力欄での ⌘X や ⌘Delete が選択中の画像をゴミ箱へ入れてしまう。
 struct ClipboardCommands: Commands {
     @FocusedValue(\.copyImageHandler)   private var copyHandler
     @FocusedValue(\.cutImageHandler)    private var cutHandler
@@ -54,23 +54,36 @@ struct ClipboardCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .pasteboard) {
-            Button("画像をコピー") { copyHandler?() }
+            Button("画像をコピー") { perform(copyHandler, orSend: #selector(NSText.copy(_:))) }
                 .keyboardShortcut("c", modifiers: .command)
-                .disabled(copyHandler == nil)
 
-            Button("画像を切り取り") { cutHandler?() }
+            Button("画像を切り取り") { perform(cutHandler, orSend: #selector(NSText.cut(_:))) }
                 .keyboardShortcut("x", modifiers: .command)
-                .disabled(cutHandler == nil)
 
-            Button("画像をペースト") { pasteHandler?() }
+            Button("画像をペースト") { perform(pasteHandler, orSend: #selector(NSText.paste(_:))) }
                 .keyboardShortcut("v", modifiers: .command)
-                .disabled(pasteHandler == nil)
+
+            Button("すべてを選択") { perform(nil, orSend: #selector(NSText.selectAll(_:))) }
+                .keyboardShortcut("a", modifiers: .command)
 
             Divider()
 
-            Button("ゴミ箱に入れる") { deleteHandler?() }
+            Button("ゴミ箱に入れる") {
+                perform(
+                    deleteHandler,
+                    orSend: #selector(NSStandardKeyBindingResponding.deleteToBeginningOfLine(_:))
+                )
+            }
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(deleteHandler == nil)
+        }
+    }
+
+    private func perform(_ handler: (() -> Void)?, orSend textAction: Selector) {
+        if let handler, !(NSApp.keyWindow?.firstResponder is NSText) {
+            handler()
+        } else {
+            NSApp.sendAction(textAction, to: nil, from: nil)
         }
     }
 }

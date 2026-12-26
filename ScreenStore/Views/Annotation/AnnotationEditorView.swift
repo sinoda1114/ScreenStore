@@ -51,7 +51,7 @@ struct AnnotationEditorView: View {
             guard model.selectedID != nil else { return }
             model.deleteSelected()
         }
-        .onKeyPress(keys: ["z"]) { press in
+        .onKeyPress(keys: ["z", "Z"]) { press in
             guard press.modifiers.contains(.command) else { return .ignored }
             if press.modifiers.contains(.shift) {
                 guard model.canRedo else { return .ignored }

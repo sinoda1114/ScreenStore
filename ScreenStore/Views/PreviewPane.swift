@@ -14,7 +14,6 @@ struct PreviewPane: View {
     let onCopy: (AnnotationEditorModel) -> Void
     let onBeginEditing: (CaptureItem) -> Void
     let onExportVideoSpeed: (CaptureItem, Double) async throws -> Void
-    var onDelete: ((CaptureItem.ID) -> Void)? = nil
 
     var body: some View {
         Group {
@@ -57,13 +56,12 @@ private struct PreviewContent: View {
     let onExportVideoSpeed: (CaptureItem, Double) async throws -> Void
 
     @State private var image: NSImage?
-    @State private var isLoadingFull = false
     @State private var isExportingSpeed = false
     @State private var speedExportError: String?
     @State private var isShowingCustomSpeed = false
     @State private var customSpeedText = "1.5"
 
-    private static let previewMaxPixel = 1600
+    nonisolated private static let previewMaxPixel = 1600
     private static let fixedSpeeds: [Double] = [1.25, 1.5, 2, 3]
 
     var body: some View {
@@ -220,12 +218,8 @@ private struct PreviewContent: View {
     /// `NSImage(contentsOf:)` は 5K PNG を丸ごとデコードするため、選択切替で見た目が固まる原因になる。
     private func loadImage() async {
         let url = item.fileURL
-        // フル画像と取り違えないようロード途中フラグだけ立てる
-        isLoadingFull = true
-
         if let cached = PreviewImageCache.shared.image(for: url) {
             self.image = cached
-            isLoadingFull = false
             return
         }
 
@@ -248,9 +242,7 @@ private struct PreviewContent: View {
             PreviewImageCache.shared.set(loaded, for: url)
             self.image = loaded
         }
-        isLoadingFull = false
     }
-
 }
 
 private struct CustomSpeedSheet: View {
@@ -302,6 +294,10 @@ final class PreviewImageCache: @unchecked Sendable {
 
     func set(_ image: NSImage, for url: URL) {
         cache.setObject(image, forKey: url as NSURL)
+    }
+
+    func remove(for url: URL) {
+        cache.removeObject(forKey: url as NSURL)
     }
 }
 

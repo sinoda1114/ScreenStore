@@ -169,18 +169,6 @@ final class CapturePaletteController {
         countdownPanel?.orderOut(nil)
     }
 
-    /// 表示中なら隠し、隠れているなら出す。メニュー / ショートカットのトグル用。
-    func toggle(
-        capture: CaptureController,
-        shortcuts: ShortcutSettings
-    ) {
-        if let panel, panel.isVisible {
-            hide()
-        } else {
-            show(capture: capture, shortcuts: shortcuts)
-        }
-    }
-
     /// メインスクリーンの可視領域 (Dock / メニューバーを除く) の下部中央にパレットを置く。
     private func positionAtBottomCenter(_ panel: NSPanel, yOffset: CGFloat = 24) {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }

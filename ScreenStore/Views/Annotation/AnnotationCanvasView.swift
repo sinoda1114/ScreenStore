@@ -174,7 +174,8 @@ struct AnnotationCanvasView: View {
             .font(.system(size: max(fontSize * layout.scale, 1)))
             .foregroundStyle(Color(nsColor: style.strokeColor.nsColor))
             .multilineTextAlignment(.leading)
-            .padding(.horizontal, 2)
+            .frame(width: viewRect.width, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(width: viewRect.width, height: viewRect.height, alignment: .topLeading)
             .background {
                 if let fill = style.fillColor {
@@ -301,6 +302,12 @@ struct AnnotationCanvasView: View {
     // MARK: Gesture handling
 
     private func handleDragChanged(_ value: DragGesture.Value, layout: CanvasLayout) {
+        if let id = editingTextID,
+           let editing = model.annotations.first(where: { $0.id == id }),
+           !layout.toView(editing.boundingBox).insetBy(dx: -hitTolerance, dy: -hitTolerance).contains(value.startLocation) {
+            endTextEditing()
+        }
+
         switch model.selectedTool {
         case .select:
             handleSelectDrag(value, layout: layout)
@@ -332,7 +339,8 @@ struct AnnotationCanvasView: View {
             dragSession = nil
             return
         case .text:
-            createText(at: layout.toImage(value.location))
+            // 入力中の欄の内側をクリックしたときは、編集が続いているので新しい欄を作らない。
+            if editingTextID == nil { createText(at: layout.toImage(value.location)) }
             return
         case .crop:
             if let start = draftStart, let current = draftCurrent {
@@ -341,6 +349,7 @@ struct AnnotationCanvasView: View {
                     model.applyCrop(to: crop)
                 }
             }
+            model.cropRect = nil
             return
         default:
             break
@@ -380,7 +389,7 @@ struct AnnotationCanvasView: View {
                 handle = handleAt(value.startLocation, annotation: selected, layout: layout)
             }
             if handle == nil {
-                model.selectedID = hitTest(startImage)
+                model.selectedID = hitTest(startImage, layout: layout)
             }
             guard let origin = selectedAnnotation else { return }
             dragSession = DragSession(origin: origin, handle: handle, startImage: startImage, snapshotted: false)
@@ -407,10 +416,12 @@ struct AnnotationCanvasView: View {
 
     private func handleDoubleClick(at viewPoint: CGPoint, layout: CanvasLayout) {
         let image = layout.toImage(viewPoint)
-        guard let id = hitTest(image),
+        guard let id = hitTest(image, layout: layout),
+              id != editingTextID,
               let annotation = model.annotations.first(where: { $0.id == id }),
               case .text = annotation.kind else { return }
-        model.selectedID = id
+        endTextEditing()
+        model.beginTextEditing(id: id)
         editingTextID = id
     }
 
@@ -425,21 +436,12 @@ struct AnnotationCanvasView: View {
     }
 
     private func endTextEditing() {
-        // Remove empty text boxes so stray taps don't leave invisible artifacts.
-        if let id = editingTextID,
-           let annotation = model.annotations.first(where: { $0.id == id }),
-           case let .text(_, string, _) = annotation.kind,
-           string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            model.selectedID = id
-            model.deleteSelected()
-        }
+        if let id = editingTextID { model.finishTextEditing(id: id) }
         editingTextID = nil
         textFieldFocused = false
     }
 
-    /// Live binding into the editing text box. Mutates the array directly (no
-    /// `snapshot()`) so each keystroke doesn't flood the undo history; the initial
-    /// `add` already captured a snapshot.
+    /// Live binding into the editing text box.
     private func textBinding(for id: Annotation.ID) -> Binding<String> {
         Binding(
             get: {
@@ -449,11 +451,7 @@ struct AnnotationCanvasView: View {
                 }
                 return ""
             },
-            set: { newValue in
-                guard let index = model.annotations.firstIndex(where: { $0.id == id }),
-                      case let .text(rect, _, fontSize) = model.annotations[index].kind else { return }
-                model.annotations[index].kind = .text(rect: rect, string: newValue, fontSize: fontSize)
-            }
+            set: { model.setText($0, for: id) }
         )
     }
 
@@ -465,9 +463,9 @@ struct AnnotationCanvasView: View {
     }
 
     /// Returns the front-most annotation whose bounding box contains `image`.
-    /// `pad` is a small image-space tolerance so thin shapes stay clickable.
-    private func hitTest(_ image: CGPoint) -> Annotation.ID? {
-        let pad = hitTolerance
+    /// `pad` is a fixed on-screen tolerance so thin shapes stay clickable at any zoom.
+    private func hitTest(_ image: CGPoint, layout: CanvasLayout) -> Annotation.ID? {
+        let pad = hitTolerance / layout.scale
         for annotation in model.annotations.reversed() {
             if annotation.boundingBox.insetBy(dx: -pad, dy: -pad).contains(image) {
                 return annotation.id

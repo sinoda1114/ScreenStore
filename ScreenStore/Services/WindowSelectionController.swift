@@ -120,9 +120,11 @@ final class WindowSelectionController {
         }
     }
 
+    /// 復元時に重なり順を保てるよう、背面から順に覚えて隠す。
     private func hideOwnWindows() {
         hiddenWindowStates = NSApp.windows
             .filter(\.isVisible)
+            .sorted { $0.orderedIndex > $1.orderedIndex }
             .map { HiddenWindowState(window: $0, wasKey: $0.isKeyWindow) }
 
         for state in hiddenWindowStates {

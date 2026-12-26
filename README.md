@@ -8,16 +8,17 @@ Mac 専用の Screenpresso 風スクリーンショット / 画面録画 / 注�
 - Xcode 15 以降
 - Swift 5.9 以降
 
-## 機能 (Phase 1 MVP)
+## 機能
 
-- 全画面キャプチャ ✅
-- ウィンドウ指定キャプチャ ✅ (Sprint 2 / `Cmd+Shift+3` のメニュー → アプリごとにウィンドウを選択)
-- 自由範囲指定キャプチャ ✅ (Sprint 2 / `Cmd+Shift+4` → ドラッグで矩形選択 / ESC でキャンセル)
-- 履歴一覧 + プレビュー
-- 注釈（矢印 / 四角 / テキスト / モザイク、Phase 1 後半）
-- PNG 保存 / クリップボードコピー
+- 全画面キャプチャ (`Cmd+Shift+2`)。5 秒後に撮る遅延撮影もある
+- ウィンドウ指定キャプチャ (`Cmd+Shift+3` → 画面上のウィンドウをクリック / Esc・右クリックでキャンセル)
+- 自由範囲指定キャプチャ (`Cmd+Shift+4` → ドラッグで矩形選択 / Esc でキャンセル)
+- 範囲を指定した画面録画 (音声なし) と、倍速動画の書き出し
+- 履歴一覧とプレビュー。保存フォルダーに外部から追加された画像も取り込む
+- 注釈（矢印 / 四角 / テキスト / ハイライト / ぼかし / フリーハンド）、切り抜き、90 度回転
+- PNG 保存、PNG / JPEG の別名保存、クリップボードコピー
 
-Phase 2 以降で OCR・画面録画・スクロールキャプチャを追加予定。
+ショートカットは ScreenStore が前面にあるときだけ効く。
 
 ## ビルド手順
 
@@ -29,13 +30,22 @@ Phase 2 以降で OCR・画面録画・スクロールキャプチャを追加�
 
 ```
 ~/Pictures/ScreenStore/
-├─ images/    # スクリーンショット PNG
-└─ videos/    # 画面録画 MP4 (Phase 2)
+├─ images/    # スクリーンショット (PNG) と画面録画 (MOV)
+└─ videos/    # 以前の録画の置き場所。履歴には表示するが、新しい録画は保存しない
 ```
+
+## テスト
+
+```bash
+xcodebuild test -project ScreenStore.xcodeproj -scheme ScreenStore -destination 'platform=macOS' -only-testing:ScreenStoreTests
+```
+
+実際の画面、保存フォルダー、ゴミ箱を使うテストは既定で飛ばす。動かすときは先頭に `TEST_RUNNER_SCREENSTORE_SYSTEM_TESTS=1` を付ける。
 
 ## デバッグ用 CLI フラグ
 
-`ScreenStore.app/Contents/MacOS/ScreenStore` に直接渡すと GUI なしで動作確認できる:
+`ScreenStore.app/Contents/MacOS/ScreenStore` に直接渡すと GUI なしで動作確認できる。
+`--smoke-*` は Debug ビルドだけで使える:
 
 | フラグ | 説明 |
 |---|---|

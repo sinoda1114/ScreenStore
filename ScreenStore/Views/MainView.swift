@@ -16,7 +16,7 @@ struct MainView: View {
 
     var body: some View {
         NavigationSplitView {
-            HistorySidebar(selectedIDs: $historyStore.selectedIDs)
+            HistorySidebar(selectedIDs: $historyStore.selectedIDs, isEditing: isEditingPreviewedItem)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
         } detail: {
             VStack(spacing: 0) {
@@ -41,15 +41,12 @@ struct MainView: View {
                     },
                     onExportVideoSpeed: { item, speed in
                         try await exportVideoSpeed(item: item, speed: speed)
-                    },
-                    onDelete: { id in
-                        deleteItem(id: id)
                     }
                 )
             }
         }
         .toolbar {
-            if editingItemID == nil {
+            if !isEditingPreviewedItem {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if let item = previewedItem {
                         if !item.isVideo {
@@ -69,7 +66,7 @@ struct MainView: View {
                         .help("保存先を Finder で表示")
 
                         Button(role: .destructive) {
-                            deleteItem(id: item.id)
+                            historyStore.moveToTrash(ids: [item.id])
                         } label: {
                             Label("削除", systemImage: "trash")
                         }
@@ -93,17 +90,6 @@ struct MainView: View {
             Button("OK", role: .cancel) { editErrorMessage = nil }
         } message: {
             Text(editErrorMessage ?? "")
-        }
-    }
-
-    /// PreviewPane のゴミ箱アイコンから 1 枚削除する。HistorySidebar 側の削除と同じく
-    /// HistoryStore からの除去 + ゴミ箱への実体移動を行う。
-    private func deleteItem(id: CaptureItem.ID) {
-        let removed = historyStore.remove(ids: [id])
-        StorageService.shared.trashFiles(removed.map { $0.fileURL })
-        historyStore.selectedIDs.remove(id)
-        if editingItemID == id {
-            cancelEditing()
         }
     }
 
@@ -208,7 +194,6 @@ struct MainView: View {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        let ext = url.pathExtension.lowercased()
         do {
             let outputURL: URL
             if url.standardizedFileURL == item.fileURL.standardizedFileURL {
@@ -217,7 +202,7 @@ struct MainView: View {
                 outputURL = url
             }
 
-            if ext == "jpg" || ext == "jpeg" {
+            if ["jpg", "jpeg"].contains(outputURL.pathExtension.lowercased()) {
                 try writeJPEG(cg, to: outputURL, quality: 0.9)
             } else {
                 try StorageService.shared.writePNG(cg, to: outputURL)
@@ -295,6 +280,11 @@ struct MainView: View {
                 )
             )
         }
+    }
+
+    /// 編集中に新しい撮影などで別の項目が選ばれると、編集画面は隠れる。その間は通常の操作を出す。
+    private var isEditingPreviewedItem: Bool {
+        editingItemID != nil && editingItemID == previewedItem?.id
     }
 
     /// 複数選択時は履歴の並び順 (新しい順) で先頭に来る選択中アイテムをプレビューする。
