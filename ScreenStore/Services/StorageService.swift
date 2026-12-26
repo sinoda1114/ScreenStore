@@ -169,159 +169,68 @@ final class StorageService {
     }
 
     func loadExistingImages() -> [CaptureItem] {
-        loadExistingMedia()
-            .filter { $0.mediaKind == .image }
-            .sorted { lhs, rhs in
-                if lhs.createdAt == rhs.createdAt {
-                    return lhs.fileURL.lastPathComponent > rhs.fileURL.lastPathComponent
-                }
-                return lhs.createdAt > rhs.createdAt
-            }
+        loadExistingMedia().filter { $0.mediaKind == .image }
     }
 
+    /// 保存フォルダーにある画像と動画を新しい順で返す。サイズを読めないファイルも一覧に残す。
     func loadExistingMedia() -> [CaptureItem] {
-        loadExistingImageItems() + loadExistingVideoItems()
+        existingMediaFileURLs()
+            .compactMap { Self.makeItem(at: $0, allowsUnreadable: true) }
+            .sorted(by: CaptureItem.isNewer)
     }
 
     /// 外部アプリから追加・削除されたファイルとの差分確認用。
     /// 画像のデコードは行わず、対象拡張子の URL だけを軽量に列挙する。
     func existingMediaFileURLs() -> Set<URL> {
-        let fm = FileManager.default
-        let imageEntries = (try? fm.contentsOfDirectory(
-            at: imagesDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        let legacyVideoEntries = (try? fm.contentsOfDirectory(
-            at: videosDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
+        let videoExtensions: Set<String> = ["mov", "mp4", "m4v"]
+        return Set(
+            fileURLs(in: imagesDirectory, extensions: videoExtensions.union(["png"]))
+                + fileURLs(in: videosDirectory, extensions: videoExtensions)
+        )
+    }
 
-        let imageDirectoryMedia = imageEntries.filter {
-            ["png", "mov", "mp4", "m4v"].contains($0.pathExtension.lowercased())
-        }
-        let legacyVideos = legacyVideoEntries.filter {
-            ["mov", "mp4", "m4v"].contains($0.pathExtension.lowercased())
-        }
-        return Set(imageDirectoryMedia + legacyVideos)
+    /// `contentsOfDirectory(at:)` は途中のシンボリックリンクを解決した URL を返すことがあり、
+    /// 撮影時に組み立てた URL と一致しなくなる。名前だけを列挙して同じ形の URL を作る。
+    private func fileURLs(in directory: URL, extensions: Set<String>) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names
+            .filter { !$0.hasPrefix(".") && extensions.contains(($0 as NSString).pathExtension.lowercased()) }
+            .map { directory.appendingPathComponent($0, isDirectory: false) }
     }
 
     /// 差分監視で新しく見つかった URL だけを CaptureItem に変換する。
     /// 書き込み途中でサイズを読めないファイルは次回の照合まで保留する。
     func loadMediaItems(at urls: [URL]) -> [CaptureItem] {
-        urls.compactMap { url in
-            let attrs = try? url.resourceValues(forKeys: [
-                .creationDateKey,
-                .contentModificationDateKey
-            ])
-            let createdAt = attrs?.creationDate
-                ?? attrs?.contentModificationDate
-                ?? Date(timeIntervalSince1970: 0)
-
-            switch url.pathExtension.lowercased() {
-            case "png":
-                guard let pixelSize = Self.readPixelSize(from: url) else { return nil }
-                return CaptureItem(
-                    fileURL: url,
-                    createdAt: createdAt,
-                    pixelSize: pixelSize,
-                    captureMode: .full
-                )
-            case "mov", "mp4", "m4v":
-                guard let pixelSize = Self.readVideoPixelSize(from: url) else { return nil }
-                return CaptureItem(
-                    fileURL: url,
-                    createdAt: createdAt,
-                    pixelSize: pixelSize,
-                    captureMode: .regionRecording,
-                    mediaKind: .video
-                )
-            default:
-                return nil
-            }
-        }
+        urls.compactMap { Self.makeItem(at: $0, allowsUnreadable: false) }
     }
 
-    private func loadExistingImageItems() -> [CaptureItem] {
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
-            at: imagesDirectory,
-            includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
+    private static func makeItem(at url: URL, allowsUnreadable: Bool) -> CaptureItem? {
+        let isImage = url.pathExtension.lowercased() == "png"
+        let measuredSize = isImage ? readPixelSize(from: url) : readVideoPixelSize(from: url)
+        guard let pixelSize = measuredSize ?? (allowsUnreadable ? CGSize.zero : nil) else { return nil }
 
-        let pngs = entries.filter { $0.pathExtension.lowercased() == "png" }
-        let items: [CaptureItem] = pngs.compactMap { url in
-            let attrs = try? url.resourceValues(forKeys: [
-                .creationDateKey,
-                .contentModificationDateKey
-            ])
-            let createdAt = attrs?.creationDate
+        let attrs = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        return CaptureItem(
+            fileURL: url,
+            createdAt: attrs?.creationDate
                 ?? attrs?.contentModificationDate
-                ?? Date(timeIntervalSince1970: 0)
-            let pixelSize = Self.readPixelSize(from: url) ?? .zero
-            return CaptureItem(
-                fileURL: url,
-                createdAt: createdAt,
-                pixelSize: pixelSize,
-                captureMode: .full
-            )
-        }
-
-        return items
+                ?? Date(timeIntervalSince1970: 0),
+            pixelSize: pixelSize,
+            captureMode: isImage ? .full : .regionRecording,
+            mediaKind: isImage ? .image : .video
+        )
     }
 
-    private func loadExistingVideoItems() -> [CaptureItem] {
-        let fm = FileManager.default
-        let directories = [imagesDirectory, videosDirectory]
-        let entries = directories.flatMap { directory in
-            (try? fm.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            )) ?? []
-        }
-        guard !entries.isEmpty else {
-            return []
-        }
-
-        let videos = entries.filter { ["mov", "mp4", "m4v"].contains($0.pathExtension.lowercased()) }
-        return videos.map { url in
-            let attrs = try? url.resourceValues(forKeys: [
-                .creationDateKey,
-                .contentModificationDateKey
-            ])
-            let createdAt = attrs?.creationDate
-                ?? attrs?.contentModificationDate
-                ?? Date(timeIntervalSince1970: 0)
-            let pixelSize = Self.readVideoPixelSize(from: url) ?? .zero
-            return CaptureItem(
-                fileURL: url,
-                createdAt: createdAt,
-                pixelSize: pixelSize,
-                captureMode: .regionRecording,
-                mediaKind: .video
-            )
-        }
-        .sorted { $0.createdAt > $1.createdAt }
-    }
-
-    /// 指定 URL 群をユーザーのゴミ箱に移動する。
-    /// 失敗したパスはサイレントに飛ばす (一部だけ削除に失敗してもアプリの履歴は前へ進めたいため)。
-    /// - Returns: 実際にゴミ箱へ移動できた URL の配列
-    @discardableResult
-    func trashFiles(_ urls: [URL]) -> [URL] {
-        let fm = FileManager.default
-        var moved: [URL] = []
+    /// 指定 URL 群をユーザーのゴミ箱に移動する。移動できなかったものは結果に含めない。
+    /// - Returns: 元の URL から、ゴミ箱内の URL への対応
+    func trashFiles(_ urls: [URL]) -> [URL: URL] {
+        var moved: [URL: URL] = [:]
         for url in urls {
+            var trashedURL: NSURL?
             do {
-                try fm.trashItem(at: url, resultingItemURL: nil)
-                moved.append(url)
+                try FileManager.default.trashItem(at: url, resultingItemURL: &trashedURL)
+                moved[url] = (trashedURL as URL?) ?? url
             } catch {
-                // ファイルが既に存在しない等。続行。
                 continue
             }
         }

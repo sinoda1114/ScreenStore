@@ -88,12 +88,14 @@ final class AnnotationEditorModel: ObservableObject {
 
     /// Captures the current annotations + base image before a mutating operation.
     func snapshot() {
+        endStyleEdit()
         undoStack.append((annotations, baseImage))
         redoStack.removeAll()
     }
 
     func undo() {
         guard let previous = undoStack.popLast() else { return }
+        endStyleEdit()
         redoStack.append((annotations, baseImage))
         annotations = previous.0
         baseImage = previous.1
@@ -102,6 +104,7 @@ final class AnnotationEditorModel: ObservableObject {
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
+        endStyleEdit()
         undoStack.append((annotations, baseImage))
         annotations = next.0
         baseImage = next.1
@@ -122,20 +125,32 @@ final class AnnotationEditorModel: ObservableObject {
         selectedID = annotation.id
     }
 
-    /// Mutates the currently selected annotation in place. Common entry point for
-    /// style changes, moves, and resizes.
-    func updateSelected(_ transform: (inout Annotation) -> Void) {
-        guard let id = selectedID,
-              let index = annotations.firstIndex(where: { $0.id == id }) else { return }
-        snapshot()
-        transform(&annotations[index])
+    /// Replaces a text annotation's string and grows its box so that no line is cut off.
+    /// Leaves history alone; callers snapshot once per editing session.
+    func setText(_ string: String, for id: Annotation.ID) {
+        guard let index = annotations.firstIndex(where: { $0.id == id }),
+              case let .text(rect, _, fontSize) = annotations[index].kind else { return }
+        var grown = rect
+        grown.size.height = max(
+            rect.height,
+            AnnotationRenderer.textHeight(string, fontSize: fontSize, width: rect.width)
+        )
+        annotations[index].kind = .text(rect: grown, string: string, fontSize: fontSize)
     }
 
-    func moveSelected(by offset: CGSize) {
-        guard let id = selectedID,
-              let index = annotations.firstIndex(where: { $0.id == id }) else { return }
-        snapshot()
-        annotations[index] = annotations[index].translated(by: offset)
+    /// Ends a text editing session: drops the box if it is blank, and drops the session's
+    /// undo step if nothing changed.
+    func finishTextEditing(id: Annotation.ID) {
+        if let index = annotations.firstIndex(where: { $0.id == id }),
+           case let .text(_, string, _) = annotations[index].kind,
+           string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            annotations.remove(at: index)
+            normalizeSelection()
+        }
+        if let last = undoStack.last, last.0 == annotations, last.1 === baseImage {
+            objectWillChange.send()
+            undoStack.removeLast()
+        }
     }
 
     func deleteSelected() {
@@ -234,10 +249,14 @@ final class AnnotationEditorModel: ObservableObject {
                 to: rotatePoint(to, direction: direction, oldWidth: oldWidth, oldHeight: oldHeight)
             )
         case let .text(rect, string, fontSize):
-            // NOTE: The text box is rotated to follow the image, but the glyphs are
-            // re-drawn upright inside the new box (no glyph rotation). This is an
-            // accepted approximation for 90-degree rotations.
-            copy.kind = .text(rect: rotateRect(rect, direction: direction, oldWidth: oldWidth, oldHeight: oldHeight), string: string, fontSize: fontSize)
+            // Glyphs stay upright, so the box keeps its size and only its center follows
+            // the rotation. Swapping width and height would wrap after every character.
+            let center = rotatePoint(CGPoint(x: rect.midX, y: rect.midY), direction: direction, oldWidth: oldWidth, oldHeight: oldHeight)
+            let origin = CGPoint(
+                x: max(0, min(center.x - rect.width / 2, oldHeight - rect.width)),
+                y: max(0, min(center.y - rect.height / 2, oldWidth - rect.height))
+            )
+            copy.kind = .text(rect: CGRect(origin: origin, size: rect.size), string: string, fontSize: fontSize)
         case let .freehand(points):
             copy.kind = .freehand(points: points.map { rotatePoint($0, direction: direction, oldWidth: oldWidth, oldHeight: oldHeight) })
         }
@@ -279,29 +298,31 @@ final class AnnotationEditorModel: ObservableObject {
     // MARK: Style mutation
 
     func setCurrentColor(_ nsColor: NSColor) {
-        currentStyle.strokeColor = RGBAColor(nsColor)
-        applyStyleToSelection()
+        let color = RGBAColor(nsColor)
+        currentStyle.strokeColor = color
+        editSelection(.color) {
+            $0.style.strokeColor = color
+            if $0.style.fillColor != nil { $0.style.fillColor = color }
+        }
         persistPreferences()
     }
 
     func setCurrentLineWidth(_ w: CGFloat) {
         currentStyle.lineWidth = w
-        applyStyleToSelection()
+        editSelection(.lineWidth) { $0.style.lineWidth = w }
         persistPreferences()
     }
 
     func setCurrentOpacity(_ o: Double) {
         currentStyle.opacity = o
-        applyStyleToSelection()
+        editSelection(.opacity) { $0.style.opacity = o }
         persistPreferences()
     }
 
     func setCurrentBlurRadius(_ radius: CGFloat) {
         currentBlurRadius = radius
-        if let id = selectedID,
-           let index = annotations.firstIndex(where: { $0.id == id }),
-           case let .blur(rect, _) = annotations[index].kind {
-            annotations[index].kind = .blur(rect: rect, radius: radius)
+        editSelection(.blurRadius) {
+            if case let .blur(rect, _) = $0.kind { $0.kind = .blur(rect: rect, radius: radius) }
         }
         persistPreferences()
     }
@@ -313,10 +334,35 @@ final class AnnotationEditorModel: ObservableObject {
         return radius
     }
 
-    private func applyStyleToSelection() {
-        guard selectedID != nil else { return }
-        let style = currentStyle
-        updateSelected { $0.style = style }
+    private enum StyleProperty { case color, lineWidth, opacity, blurRadius }
+
+    private struct StyleEdit: Equatable {
+        let id: Annotation.ID
+        let property: StyleProperty
+    }
+
+    /// The style edit in progress. Sliders and the color panel report every intermediate
+    /// value, so consecutive changes to one property share a single undo step.
+    private var styleEdit: StyleEdit?
+
+    /// Call when a slider is released, so the next drag becomes its own undo step.
+    func endStyleEdit() {
+        styleEdit = nil
+    }
+
+    private func editSelection(_ property: StyleProperty, _ transform: (inout Annotation) -> Void) {
+        guard let id = selectedID,
+              let index = annotations.firstIndex(where: { $0.id == id }) else { return }
+        var edited = annotations[index]
+        transform(&edited)
+        guard edited != annotations[index] else { return }
+
+        let edit = StyleEdit(id: id, property: property)
+        if styleEdit != edit {
+            snapshot()
+            styleEdit = edit
+        }
+        annotations[index] = edited
     }
 
     // MARK: Preferences

@@ -29,7 +29,7 @@ mkdir -p "$DERIVED_DATA_PATH"
 # インストール済みアプリと同じ Developer ID で署名する。
 # 署名なしビルドの上書きは、画面収録の許可を不安定にする。
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-Developer ID Application: YUKIHIRO Shinoda (4F94FTUS6D)}"
-xcodebuild \
+if ! xcodebuild \
   -project ScreenStore.xcodeproj \
   -scheme ScreenStore \
   -configuration Release \
@@ -38,14 +38,12 @@ xcodebuild \
   CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
   DEVELOPMENT_TEAM=4F94FTUS6D \
   build \
-  >/tmp/screenstore-release-build.log 2>&1
-
-BUILT_APP="$DERIVED_DATA_PATH/Build/Products/Release/$APP_NAME"
-if [ ! -d "$BUILT_APP" ]; then
+  >/tmp/screenstore-release-build.log 2>&1; then
   echo "    Release ビルドに失敗。ログ末尾:"
   tail -20 /tmp/screenstore-release-build.log
   exit 1
 fi
+BUILT_APP="$DERIVED_DATA_PATH/Build/Products/Release/$APP_NAME"
 
 codesign --verify --deep --strict "$BUILT_APP"
 if ! codesign -dv --verbose=2 "$BUILT_APP" 2>&1 | grep -F "Authority=$SIGNING_IDENTITY" >/dev/null; then

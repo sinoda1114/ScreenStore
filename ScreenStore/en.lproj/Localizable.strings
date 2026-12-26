@@ -47,6 +47,7 @@
 "この項目をゴミ箱に入れる (⌘Delete)" = "Move This Item to Trash (⌘Delete)";
 "画像をコピー" = "Copy Image";
 "画像を切り取り" = "Cut Image";
+"すべてを選択" = "Select All";
 "画像をペースト" = "Paste Image";
 "ゴミ箱に入れる" = "Move to Trash";
 "ペーストに失敗しました" = "Paste Failed";

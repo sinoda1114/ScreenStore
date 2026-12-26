@@ -54,7 +54,7 @@ final class RegionSelectionController {
         for (screen, snapshot) in snapshots {
             let win = RegionOverlayWindow(
                 contentRect: screen.frame,
-                styleMask: [.borderless],
+                styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
             )
@@ -64,6 +64,7 @@ final class RegionSelectionController {
             win.level = .screenSaver
             win.acceptsMouseMovedEvents = true
             win.isReleasedWhenClosed = false
+            win.hidesOnDeactivate = false
             win.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
             win.setFrame(screen.frame, display: true)
 
@@ -76,9 +77,8 @@ final class RegionSelectionController {
             overlayWindows.append(win)
             win.orderFrontRegardless()
         }
-        if let window = overlayWindows.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
-            window.makeKey()
-        }
+        let window = overlayWindows.first { $0.frame.contains(NSEvent.mouseLocation) } ?? overlayWindows.first
+        window?.makeKeyAndOrderFront(nil)
     }
 
     private func closeOverlays() {
@@ -110,11 +110,13 @@ final class RegionSelectionController {
 // MARK: - Overlay window
 
 /// `.borderless` でも keyDown / mouse イベントを受け付けるための最小オーバーライド。
+/// `NSPanel` と `.nonactivatingPanel` の組み合わせなら、別のアプリを使用中にパレットから
+/// 始めても、ScreenStore を前面に出さずに Esc を受け取れる。
 /// stored property を持たないので NSWindow の指定 init をそのまま継承でき、
 /// AppKit が内部的に 4 引数 init を self 呼びしても SIGTRAP しない。
-final class RegionOverlayWindow: NSWindow {
+final class RegionOverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
     override var acceptsFirstResponder: Bool { true }
 }
 

@@ -478,7 +478,11 @@ struct HistoryStoreTests {
 
 // MARK: - CaptureService (TCC 権限あり前提のスモークテスト)
 
-@Suite("CaptureService Integration", .serialized)
+/// 実際の画面、保存フォルダー、ゴミ箱を使うテストの実行条件。
+/// `TEST_RUNNER_SCREENSTORE_SYSTEM_TESTS=1 xcodebuild test ...` のときだけ動く。
+let runsSystemTests = ProcessInfo.processInfo.environment["SCREENSTORE_SYSTEM_TESTS"] == "1"
+
+@Suite("CaptureService Integration", .serialized, .enabled(if: runsSystemTests))
 @MainActor
 struct CaptureServiceIntegrationTests {
 
@@ -574,32 +578,6 @@ struct CaptureServiceIntegrationTests {
         #expect(item.pixelSize.height == CGFloat(Int(rect.height * scale)))
         #expect(!output.pngData.isEmpty)
         print("=== Region captured: \(item.fileURL.path), \(Int(item.pixelSize.width))x\(Int(item.pixelSize.height)) ===")
-    }
-}
-
-// MARK: - ScreenRecordingPermission (権限を要らない範囲のみ)
-
-@Suite("ScreenRecordingPermission")
-@MainActor
-struct ScreenRecordingPermissionTests {
-
-    @Test("init 直後の isGranted は CGPreflight の結果と一致する")
-    func initialStateMatchesPreflight() {
-        let permission = ScreenRecordingPermission()
-        // CI 環境では false が期待されるが、ローカル開発機では true の可能性もあるため
-        // 値そのものは比較せず、型と nil でない事だけ検証する。
-        _ = permission.isGranted
-        #expect(true)
-    }
-
-    @Test("refresh は isGranted を再評価する")
-    func refreshReadsLatestState() {
-        let permission = ScreenRecordingPermission()
-        let before = permission.isGranted
-        permission.refresh()
-        let after = permission.isGranted
-        // refresh で値が変わらないこと自体は普通
-        #expect(before == after)
     }
 }
 

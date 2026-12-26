@@ -13,18 +13,14 @@ enum PasteboardService {
     /// CaptureItem を「エンコード済みの中間表現」にする純粋関数。
     /// 失敗するのは PNG が読めない時のみ。
     static func encode(item: CaptureItem) throws -> EncodedImage {
-        let data = try Data(contentsOf: item.fileURL)
-        return EncodedImage(pngData: data, fileURL: item.fileURL)
+        // 別名保存した JPEG も履歴に入るので、PNG 以外は変換してから渡す。
+        EncodedImage(pngData: try toPNGData(.fileURL(item.fileURL)), fileURL: item.fileURL)
     }
 
     /// EncodedImage を NSPasteboard に書き込む。
     /// `.png` の生データと `.fileURL` の URL 表現を両方公開する。
     static func write(_ encoded: EncodedImage, to pasteboard: NSPasteboard) {
-        pasteboard.clearContents()
-        pasteboard.declareTypes([.png, .fileURL], owner: nil)
-        pasteboard.setData(encoded.pngData, forType: .png)
-        // setString(.fileURL) は file:// URL の絶対文字列を要求する。
-        pasteboard.setString(encoded.fileURL.absoluteString, forType: .fileURL)
+        writePNG(data: encoded.pngData, fileURL: encoded.fileURL, to: pasteboard)
     }
 
     /// 既にメモリ上にある PNG バイト列とファイル URL をそのままクリップボードに書く。
@@ -33,6 +29,7 @@ enum PasteboardService {
         pasteboard.clearContents()
         pasteboard.declareTypes([.png, .fileURL], owner: nil)
         pasteboard.setData(data, forType: .png)
+        // setString(.fileURL) は file:// URL の絶対文字列を要求する。
         pasteboard.setString(fileURL.absoluteString, forType: .fileURL)
     }
 
@@ -52,9 +49,7 @@ enum PasteboardService {
                 return
             }
             if let encoded = try? encode(item: items[0]) {
-                pasteboard.declareTypes([.png, .fileURL], owner: nil)
-                pasteboard.setData(encoded.pngData, forType: .png)
-                pasteboard.setString(encoded.fileURL.absoluteString, forType: .fileURL)
+                write(encoded, to: pasteboard)
                 return
             }
         }
@@ -79,12 +74,10 @@ enum PasteboardService {
     /// - 何も無ければ空配列ではなく throws (UI 側でメッセージを出すため)
     static func extractAllPNGs(from pasteboard: NSPasteboard) throws -> [Data] {
         // 1) 複数ファイル URL を最優先で扱う
-        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
-            let imageURLs = urls.filter { isImageFile(url: $0) }
-            if imageURLs.count >= 2 {
-                return try imageURLs.map { url in
-                    try toPNGData(.fileURL(url))
-                }
+        let imageURLs = imageFileURLs(on: pasteboard)
+        if imageURLs.count >= 2 {
+            return try imageURLs.map { url in
+                try toPNGData(.fileURL(url))
             }
         }
         // 2) 単一: 既存ロジック
@@ -107,6 +100,10 @@ enum PasteboardService {
         if types.contains(.png), let data = pasteboard.data(forType: .png) {
             return .pngData(data)
         }
+        // Finder でコピーしたファイルには、アイコンの TIFF が付くことがある。ファイル本体を先に見る。
+        if let url = imageFileURLs(on: pasteboard).first {
+            return .fileURL(url)
+        }
         if types.contains(.tiff), let data = pasteboard.data(forType: .tiff) {
             return .tiffData(data)
         }
@@ -115,12 +112,16 @@ enum PasteboardService {
         if types.contains(jpegType), let data = pasteboard.data(forType: jpegType) {
             return .jpegData(data)
         }
-        // 画像系のファイル URL
-        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL],
-           let url = urls.first(where: { isImageFile(url: $0) }) {
-            return .fileURL(url)
-        }
         return nil
+    }
+
+    /// Web ページの URL を読みに行かないよう、ローカルのファイルに限る。
+    private static func imageFileURLs(on pasteboard: NSPasteboard) -> [URL] {
+        let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] ?? []
+        return urls.filter { isImageFile(url: $0) }
     }
 
     /// 純粋: PasteSource を PNG バイト列に変換する。

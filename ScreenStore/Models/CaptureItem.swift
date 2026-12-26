@@ -37,6 +37,14 @@ struct CaptureItem: Identifiable, Hashable {
         self.mediaKind = mediaKind
     }
 
+    /// 履歴の並び順。作成日時が同じときはファイル名で決め、更新のたびに順番が変わらないようにする。
+    static func isNewer(_ lhs: CaptureItem, _ rhs: CaptureItem) -> Bool {
+        if lhs.createdAt == rhs.createdAt {
+            return lhs.fileURL.lastPathComponent > rhs.fileURL.lastPathComponent
+        }
+        return lhs.createdAt > rhs.createdAt
+    }
+
     var isVideo: Bool {
         mediaKind == .video
     }

@@ -55,10 +55,10 @@ final class ScreenRecordingService: NSObject, SCStreamOutput, SCStreamDelegate, 
     private let outputQueue = DispatchQueue(label: "com.sinoda.ScreenStore.screen-recording")
 
     private var stream: SCStream?
-    private var writer: AVAssetWriter?
-    private var videoInput: AVAssetWriterInput?
-    private var startedSession = false
-    private var streamError: Error?
+    private var writer: RecordingWriter?
+
+    /// アプリの操作以外で録画が止まったときに呼ばれる。
+    var onStreamStopped: (@Sendable () -> Void)?
 
     private override init() {
         super.init()
@@ -120,39 +120,13 @@ final class ScreenRecordingService: NSObject, SCStreamOutput, SCStreamDelegate, 
         configuration.showsCursor = true
         configuration.capturesAudio = false
 
-        let writer: AVAssetWriter
-        do {
-            try? FileManager.default.removeItem(at: outputURL)
-            writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        } catch {
-            throw ScreenRecordingError.writerSetupFailed(error)
-        }
+        let writer = try RecordingWriter(outputURL: outputURL, width: pixelWidth, height: pixelHeight)
         var didStartCapture = false
         defer {
             if !didStartCapture {
-                writer.cancelWriting()
-                try? FileManager.default.removeItem(at: outputURL)
+                writer.cancel()
             }
         }
-
-        let bitsPerPixel = 6
-        let outputSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: pixelWidth,
-            AVVideoHeightKey: pixelHeight,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: pixelWidth * pixelHeight * bitsPerPixel,
-                AVVideoExpectedSourceFrameRateKey: 30,
-                AVVideoMaxKeyFrameIntervalKey: 60,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
-            ]
-        ]
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
-        videoInput.expectsMediaDataInRealTime = true
-        guard writer.canAdd(videoInput) else {
-            throw ScreenRecordingError.writerFailed(String(localized: "recording.error.cannot_add_video_track"))
-        }
-        writer.add(videoInput)
 
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         do {
@@ -161,22 +135,14 @@ final class ScreenRecordingService: NSObject, SCStreamOutput, SCStreamDelegate, 
             throw ScreenRecordingError.cannotAddOutput(error)
         }
 
-        outputQueue.sync {
-            self.writer = writer
-            self.videoInput = videoInput
-            self.startedSession = false
-            self.streamError = nil
-        }
+        outputQueue.sync { self.writer = writer }
         self.stream = stream
 
         do {
             try await stream.startCapture()
         } catch {
             self.stream = nil
-            outputQueue.sync {
-                self.writer = nil
-                self.videoInput = nil
-            }
+            outputQueue.sync { self.writer = nil }
             throw CaptureError.captureFailed(error)
         }
 
@@ -187,16 +153,18 @@ final class ScreenRecordingService: NSObject, SCStreamOutput, SCStreamDelegate, 
     func stop() async throws {
         guard let stream else { throw ScreenRecordingError.notRecording }
         self.stream = nil
+        onStreamStopped = nil
+        // フレームの時刻はホストクロック基準なので、停止した時刻も同じ時計で取る。
+        let endTime = CMClockGetTime(CMClockGetHostTimeClock())
 
         do {
             try await stream.stopCapture()
         } catch {
-            outputQueue.async {
-                self.streamError = error
-            }
+            // すでに止まっていても、書き込み済みの映像は保存できる。
+            screenRecordingLog.warning("stopCapture failed: \(String(describing: error), privacy: .private)")
         }
 
-        try await finishWriting()
+        try await finishWriting(at: endTime)
     }
 
     func stream(
@@ -214,74 +182,27 @@ final class ScreenRecordingService: NSObject, SCStreamOutput, SCStreamDelegate, 
               let statusRawValue = attachments.first?[SCStreamFrameInfo.status] as? Int,
               SCFrameStatus(rawValue: statusRawValue) == .complete,
               CMSampleBufferGetImageBuffer(sampleBuffer) != nil,
-              let writer,
-              let videoInput else { return }
+              let writer else { return }
 
-        if !startedSession {
-            guard writer.startWriting() else {
-                streamError = writer.error
-                    ?? ScreenRecordingError.writerFailed(String(localized: "recording.error.cannot_start_writing"))
-                return
-            }
-            writer.startSession(atSourceTime: sampleBuffer.presentationTimeStamp)
-            startedSession = true
-        }
-
-        guard writer.status == .writing, videoInput.isReadyForMoreMediaData else { return }
-        if !videoInput.append(sampleBuffer), streamError == nil {
-            streamError = writer.error
-                ?? ScreenRecordingError.writerFailed(String(localized: "recording.error.cannot_append_frame"))
-            screenRecordingLog.error(
-                "could not append complete frame: \(String(describing: self.streamError), privacy: .public)"
-            )
+        if let error = writer.append(sampleBuffer) {
+            screenRecordingLog.error("could not write frame: \(String(describing: error), privacy: .public)")
         }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        outputQueue.async {
-            self.streamError = error
-        }
+        screenRecordingLog.warning("stream stopped: \(String(describing: error), privacy: .private)")
+        onStreamStopped?()
     }
 
-    private func finishWriting() async throws {
+    private func finishWriting(at endTime: CMTime) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             outputQueue.async {
-                guard let writer = self.writer,
-                      let videoInput = self.videoInput else {
+                guard let writer = self.writer else {
                     continuation.resume(throwing: ScreenRecordingError.notRecording)
                     return
                 }
-
-                let streamError = self.streamError
-                let startedSession = self.startedSession
                 self.writer = nil
-                self.videoInput = nil
-                self.startedSession = false
-                self.streamError = nil
-
-                guard startedSession else {
-                    writer.cancelWriting()
-                    continuation.resume(throwing: streamError ?? ScreenRecordingError.noFrames)
-                    return
-                }
-
-                videoInput.markAsFinished()
-                writer.finishWriting {
-                    if writer.status == .completed {
-                        if let streamError {
-                            screenRecordingLog.warning(
-                                "recording finalized after stream warning: \(String(describing: streamError), privacy: .private)"
-                            )
-                        }
-                        continuation.resume()
-                    } else if let streamError {
-                        continuation.resume(throwing: streamError)
-                    } else {
-                        let message = writer.error?.localizedDescription
-                            ?? String(localized: "error.unknown")
-                        continuation.resume(throwing: ScreenRecordingError.writerFailed(message))
-                    }
-                }
+                writer.finish(at: endTime) { continuation.resume(with: $0) }
             }
         }
     }

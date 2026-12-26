@@ -10,6 +10,8 @@ private let sidebarLog = Logger(subsystem: "com.sinoda.ScreenStore", category: "
 struct HistorySidebar: View {
     @EnvironmentObject private var historyStore: HistoryStore
     @Binding var selectedIDs: Set<CaptureItem.ID>
+    /// 注釈の編集中は、メニューの切り取りと削除で編集元の画像がゴミ箱へ行かないようにする。
+    var isEditing = false
 
     @State private var pasteErrorMessage: String?
     @State private var showPasteError = false
@@ -41,7 +43,14 @@ struct HistorySidebar: View {
                 }
                 // List に focus がある状態で Delete キーを押したらゴミ箱へ
                 .onDeleteCommand {
-                    deleteSelected()
+                    delete(ids: selectedIDs)
+                }
+                .onChange(of: selectedIDs) { old, new in
+                    // 行の文字部分のクリックは List が処理するので、範囲選択の起点をここで合わせる。
+                    let added = new.subtracting(old)
+                    if added.count == 1, !NSEvent.modifierFlags.contains(.shift) {
+                        selectionAnchorID = added.first
+                    }
                 }
             }
         }
@@ -123,16 +132,16 @@ struct HistorySidebar: View {
 
     private var selectedCutHandler: (() -> Void)? {
         let items = selectedItemsInOrder
-        guard !items.isEmpty else { return nil }
+        guard !items.isEmpty, !isEditing else { return nil }
         return {
             cutToPasteboard(items: items)
         }
     }
 
     private var selectedDeleteHandler: (() -> Void)? {
-        guard !selectedIDs.isEmpty else { return nil }
+        guard !selectedIDs.isEmpty, !isEditing else { return nil }
         return {
-            deleteSelected()
+            delete(ids: selectedIDs)
         }
     }
 
@@ -155,30 +164,29 @@ struct HistorySidebar: View {
         sidebarLog.info("copied \(items.count, privacy: .public) item(s) to pasteboard")
     }
 
-    /// 切り取り = クリップボードにコピー → 履歴とファイル本体をゴミ箱へ。
+    /// 切り取り = 履歴とファイル本体をゴミ箱へ → クリップボードにコピー。
+    /// 移動した後の場所を渡さないと、複数の画像や動画を貼り付けられない。
     /// 標準 macOS Finder では Cut そのものは無いが、本アプリでは「履歴から外しつつ
     /// 別アプリに貼り付ける」用途で 1 アクションにまとめる。
     private func cutToPasteboard(items: [CaptureItem]) {
-        copyToPasteboard(items: items)
-        let ids = Set(items.map { $0.id })
-        delete(ids: ids)
+        let imageData = items.count == 1 && !items[0].isVideo
+            ? try? PasteboardService.encode(item: items[0]).pngData
+            : nil
+        let trashed = historyStore.moveToTrash(ids: Set(items.map(\.id)))
+        guard !trashed.isEmpty else { return }
+
+        if let imageData {
+            PasteboardService.writePNG(data: imageData, fileURL: trashed[0].fileURL, to: .general)
+        } else {
+            PasteboardService.writeItems(trashed, to: .general)
+        }
+        sidebarLog.info("cut \(trashed.count, privacy: .public)/\(items.count, privacy: .public) item(s)")
     }
 
-    /// 現在の `selectedIDs` をまとめてゴミ箱へ。
-    private func deleteSelected() {
-        delete(ids: selectedIDs)
-    }
-
-    /// 指定 ID の履歴をストアから外し、ファイル本体をゴミ箱に移動する。
-    /// 削除後に選択をクリアする (プレビューも自動的に空に戻る)。
     private func delete(ids: Set<CaptureItem.ID>) {
         guard !ids.isEmpty else { return }
-        let removed = historyStore.remove(ids: ids)
-        let urls = removed.map { $0.fileURL }
-        let moved = StorageService.shared.trashFiles(urls)
-        // 選択集合からも消す (未選択行を右クリックで削除した場合は元々入っていない)
-        selectedIDs.subtract(ids)
-        sidebarLog.info("trashed \(moved.count, privacy: .public)/\(removed.count, privacy: .public) item(s)")
+        let trashed = historyStore.moveToTrash(ids: ids)
+        sidebarLog.info("trashed \(trashed.count, privacy: .public)/\(ids.count, privacy: .public) item(s)")
     }
 
     /// 1 件以上の PNG を順に保存し、まとめて履歴の先頭に積む。
@@ -371,5 +379,9 @@ final class ThumbnailCache: @unchecked Sendable {
 
     func set(_ image: NSImage, for url: URL) {
         cache.setObject(image, forKey: url as NSURL)
+    }
+
+    func remove(for url: URL) {
+        cache.removeObject(forKey: url as NSURL)
     }
 }

@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard captureController?.isRecording == true else {
+        guard captureController?.hasUnsavedRecording == true else {
             return .terminateNow
         }
         guard terminationTask == nil else {
@@ -77,6 +77,8 @@ struct ScreenStoreApp: App {
         if CommandLine.arguments.contains("--register-tcc") {
             Self.registerWithTCC()
         }
+        // 画面収録の許可を持つ配布版に残すと、許可のない別のアプリから撮影を起動できてしまう。
+        #if DEBUG
         if CommandLine.arguments.contains("--smoke-capture") {
             Self.runSmokeCapture()
         }
@@ -87,6 +89,7 @@ struct ScreenStoreApp: App {
            regionArgIndex + 1 < CommandLine.arguments.count {
             Self.runSmokeRegion(rawArg: CommandLine.arguments[regionArgIndex + 1])
         }
+        #endif
     }
 
     var body: some Scene {
@@ -98,6 +101,7 @@ struct ScreenStoreApp: App {
                 .environmentObject(captureController)
                 .frame(minWidth: 920, minHeight: 600)
                 .task {
+                    guard !Self.isHostingUnitTests else { return }
                     await historyStore.bootstrap()
                     permission.refresh()
                     // env オブジェクトが揃ったこのタイミングで共有コントローラを構成し、
@@ -117,6 +121,11 @@ struct ScreenStoreApp: App {
                 .environmentObject(shortcuts)
                 .environmentObject(historyStore)
         }
+    }
+
+    /// 単体テストはこのアプリの中で動く。実際の保存フォルダーとクリップボードに触らないよう起動処理を止める。
+    private static var isHostingUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
 
     /// 起動引数 `--register-tcc` 専用。
@@ -146,6 +155,7 @@ struct ScreenStoreApp: App {
         }
     }
 
+    #if DEBUG
     /// 起動引数 `--smoke-capture` 専用。GUI に依存せず CaptureService をフル実行し、
     /// 結果を os_log に出してプロセスを終了する。
     private static func runSmokeCapture() {
@@ -226,4 +236,5 @@ struct ScreenStoreApp: App {
             await MainActor.run { NSApp.terminate(nil) }
         }
     }
+    #endif
 }
