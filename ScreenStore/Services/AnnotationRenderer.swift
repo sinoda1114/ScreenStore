@@ -178,11 +178,12 @@ enum AnnotationRenderer {
     }
 
     /// The height `string` needs when wrapped at `width`.
+    /// Must measure like `draw(in:)`, which ignores font leading; otherwise the last line is dropped.
     static func textHeight(_ string: String, fontSize: CGFloat, width: CGFloat) -> CGFloat {
         NSAttributedString(string: string, attributes: textAttributes(fontSize: fontSize))
             .boundingRect(
                 with: CGSize(width: width, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]
+                options: .usesLineFragmentOrigin
             )
             .height
             .rounded(.up)
