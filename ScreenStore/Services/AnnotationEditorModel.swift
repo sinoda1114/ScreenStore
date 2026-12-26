@@ -125,11 +125,25 @@ final class AnnotationEditorModel: ObservableObject {
         selectedID = annotation.id
     }
 
+    /// An existing text annotation opened for editing but not changed yet.
+    private var unchangedTextID: Annotation.ID?
+
+    /// Starts editing an existing text annotation. The undo step is recorded on the first
+    /// change, because recording it here would discard the redo history just for looking.
+    func beginTextEditing(id: Annotation.ID) {
+        selectedID = id
+        unchangedTextID = id
+    }
+
     /// Replaces a text annotation's string and grows its box so that no line is cut off.
-    /// Leaves history alone; callers snapshot once per editing session.
     func setText(_ string: String, for id: Annotation.ID) {
         guard let index = annotations.firstIndex(where: { $0.id == id }),
-              case let .text(rect, _, fontSize) = annotations[index].kind else { return }
+              case let .text(rect, current, fontSize) = annotations[index].kind,
+              string != current else { return }
+        if unchangedTextID == id {
+            snapshot()
+            unchangedTextID = nil
+        }
         var grown = rect
         grown.size.height = max(
             rect.height,
@@ -141,6 +155,10 @@ final class AnnotationEditorModel: ObservableObject {
     /// Ends a text editing session: drops the box if it is blank, and drops the session's
     /// undo step if nothing changed.
     func finishTextEditing(id: Annotation.ID) {
+        if unchangedTextID == id {
+            unchangedTextID = nil
+            return
+        }
         if let index = annotations.firstIndex(where: { $0.id == id }),
            case let .text(_, string, _) = annotations[index].kind,
            string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -252,11 +270,16 @@ final class AnnotationEditorModel: ObservableObject {
             // Glyphs stay upright, so the box keeps its size and only its center follows
             // the rotation. Swapping width and height would wrap after every character.
             let center = rotatePoint(CGPoint(x: rect.midX, y: rect.midY), direction: direction, oldWidth: oldWidth, oldHeight: oldHeight)
+            var size = rect.size
+            if size.width > oldHeight {
+                size.width = oldHeight
+                size.height = max(size.height, AnnotationRenderer.textHeight(string, fontSize: fontSize, width: size.width))
+            }
             let origin = CGPoint(
-                x: max(0, min(center.x - rect.width / 2, oldHeight - rect.width)),
-                y: max(0, min(center.y - rect.height / 2, oldWidth - rect.height))
+                x: max(0, min(center.x - size.width / 2, oldHeight - size.width)),
+                y: max(0, min(center.y - size.height / 2, oldWidth - size.height))
             )
-            copy.kind = .text(rect: CGRect(origin: origin, size: rect.size), string: string, fontSize: fontSize)
+            copy.kind = .text(rect: CGRect(origin: origin, size: size), string: string, fontSize: fontSize)
         case let .freehand(points):
             copy.kind = .freehand(points: points.map { rotatePoint($0, direction: direction, oldWidth: oldWidth, oldHeight: oldHeight) })
         }

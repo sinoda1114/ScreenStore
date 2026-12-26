@@ -116,12 +116,42 @@ struct AnnotationEditingTests {
         let model = makeModel()
         let text = Annotation(kind: .text(rect: CGRect(x: 0, y: 0, width: 100, height: 30), string: "残す", fontSize: 20))
         model.add(text)
-        model.snapshot()
+        model.beginTextEditing(id: text.id)
         model.setText("", for: text.id)
         model.finishTextEditing(id: text.id)
         #expect(model.annotations.isEmpty)
         model.undo()
         #expect(model.annotations == [text])
+    }
+
+    @Test("既存の文字を開いて変えずに閉じても、やり直しの履歴は残る")
+    func openingTextKeepsRedoHistory() {
+        let model = makeModel()
+        let text = Annotation(kind: .text(rect: CGRect(x: 0, y: 0, width: 100, height: 30), string: "残す", fontSize: 20))
+        model.add(text)
+        model.add(Annotation(kind: .rectangle(rect: CGRect(x: 0, y: 0, width: 50, height: 50))))
+        model.undo()
+
+        model.beginTextEditing(id: text.id)
+        model.setText("残す", for: text.id)
+        model.finishTextEditing(id: text.id)
+
+        #expect(model.annotations == [text])
+        #expect(model.canUndo)
+        model.redo()
+        #expect(model.annotations.count == 2)
+    }
+
+    @Test("回転後の画像より幅の広い文字の枠は、幅に合わせて折り返す")
+    func rotationFitsWideTextBox() {
+        let model = makeModel(width: 1000, height: 200)
+        let box = CGRect(x: 100, y: 50, width: 300, height: 32)
+        model.add(Annotation(kind: .text(rect: box, string: "ここをクリックしてから保存してください", fontSize: 20)))
+        model.rotate(.right)
+        let rotated = model.annotations[0].boundingBox
+        #expect(rotated.width == 200)
+        #expect(rotated.height > 32)
+        #expect(CGRect(x: 0, y: 0, width: 200, height: 1000).contains(rotated))
     }
 
     @Test("ぼかしは、下にある注釈も隠す")

@@ -421,8 +421,7 @@ struct AnnotationCanvasView: View {
               let annotation = model.annotations.first(where: { $0.id == id }),
               case .text = annotation.kind else { return }
         endTextEditing()
-        model.selectedID = id
-        model.snapshot()
+        model.beginTextEditing(id: id)
         editingTextID = id
     }
 
